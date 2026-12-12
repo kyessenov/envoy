@@ -912,6 +912,48 @@ TEST_P(TcpListenerImplTest, ShouldOnlyAcceptTheMaxNumberOfConnectionsConfiguredP
   client_connection2->close(ConnectionCloseType::NoFlush);
 }
 
+TEST_P(TcpListenerImplTest, WildcardListenerPreservesNetworkNamespace) {
+  auto socket = std::make_shared<Network::Test::TcpListenSocketImmediateListen>(
+      Network::Test::getAnyAddress(version_, false));
+  const std::string netns = "/var/run/netns/test_ns";
+  socket->connectionInfoProvider().setLocalAddress(
+      socket->connectionInfoProvider().localAddress()->withNetworkNamespace(netns));
+  ASSERT_TRUE(socket->connectionInfoProvider().localAddress()->ip()->isAnyAddress());
+
+  Network::MockTcpListenerCallbacks listener_callbacks;
+  Random::MockRandomGenerator random_generator;
+  NiceMock<Runtime::MockLoader> runtime;
+  Server::ThreadLocalOverloadStateOptRef overload_state;
+  Network::TestTcpListenerImpl listener(dispatcherImpl(), random_generator, runtime, socket,
+                                        listener_callbacks, true, false, false, overload_state);
+
+  auto connect_address = Network::Utility::getAddressWithPort(
+      *Network::Test::getCanonicalLoopbackAddress(version_),
+      socket->connectionInfoProvider().localAddress()->ip()->port());
+  Network::ClientConnectionPtr client_connection = dispatcher_->createClientConnection(
+      connect_address, Network::Address::InstanceConstSharedPtr(),
+      Network::Test::createRawBufferSocket(), nullptr, nullptr);
+  client_connection->connect();
+
+  StreamInfo::StreamInfoImpl stream_info(dispatcher_->timeSource(), nullptr,
+                                         StreamInfo::FilterState::LifeSpan::Connection);
+  EXPECT_CALL(listener_callbacks, onAccept_(_))
+      .WillOnce([&](Network::ConnectionSocketPtr& accepted_socket) -> void {
+        Network::ConnectionPtr conn = dispatcher_->createServerConnection(
+            std::move(accepted_socket), Network::Test::createRawBufferSocket(), stream_info);
+        EXPECT_EQ(conn->connectionInfoProvider().localAddress()->asString(),
+                  connect_address->asString());
+        EXPECT_EQ(conn->connectionInfoProvider().localAddress()->networkNamespace(),
+                  std::make_optional(netns));
+        client_connection->close(ConnectionCloseType::NoFlush);
+        conn->close(ConnectionCloseType::NoFlush);
+        dispatcher_->exit();
+      });
+
+  EXPECT_CALL(listener_callbacks, recordConnectionsAcceptedOnSocketEvent(_));
+  dispatcher_->run(Event::Dispatcher::RunType::Block);
+}
+
 } // namespace
 } // namespace Network
 } // namespace Envoy

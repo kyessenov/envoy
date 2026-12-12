@@ -136,6 +136,31 @@ TEST_P(UdpListenerImplTest, UseActualDstUdp) {
   dispatcher_->run(Event::Dispatcher::RunType::Block);
 }
 
+TEST_P(UdpListenerImplTest, PreservesListenerNetworkNamespace) {
+  setup();
+  const std::string netns = "/var/run/netns/test_ns";
+  server_socket_->connectionInfoProvider().setLocalAddress(
+      server_socket_->connectionInfoProvider().localAddress()->withNetworkNamespace(netns));
+
+  const std::string payload("hello");
+  client_.write(payload, *send_to_addr_);
+
+  EXPECT_CALL(listener_callbacks_, onReadReady());
+  EXPECT_CALL(listener_callbacks_, onData(_)).WillOnce([&](const UdpRecvData& data) -> void {
+    ASSERT_NE(data.addresses_.local_, nullptr);
+    EXPECT_EQ(data.addresses_.local_->asString(), send_to_addr_->asString());
+    EXPECT_EQ(data.addresses_.local_->networkNamespace(), std::make_optional(netns));
+    EXPECT_EQ(data.buffer_->toString(), payload);
+    dispatcher_->exit();
+  });
+
+  EXPECT_CALL(listener_callbacks_, onWriteReady(_)).WillRepeatedly([&](const Socket& socket) {
+    EXPECT_EQ(&socket.ioHandle(), &server_socket_->ioHandle());
+  });
+
+  dispatcher_->run(Event::Dispatcher::RunType::Block);
+}
+
 TEST_P(UdpListenerImplTest, SendEmptyDatagramUnconnected) {
   setup();
 

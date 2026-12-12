@@ -138,6 +138,17 @@ void UdpListenerImpl::processPacket(Address::InstanceConstSharedPtr local_addres
   // UDP listeners are always configured with the socket option that allows pulling the local
   // address. This should never be null.
   ASSERT(local_address != nullptr);
+  // Preserve the listener socket's network namespace on the per-packet destination address
+  // reconstructed from IP_PKTINFO/IPV6_PKTINFO.
+  const auto network_namespace =
+      socket_->connectionInfoProvider().localAddress()->networkNamespace();
+  if (local_address != nullptr && network_namespace.has_value() && !network_namespace->empty() &&
+      !local_address->networkNamespace().has_value()) {
+    if (auto address_with_ns = local_address->withNetworkNamespace(*network_namespace);
+        address_with_ns != nullptr) {
+      local_address = std::move(address_with_ns);
+    }
+  }
   UdpRecvData recvData{{std::move(local_address), std::move(peer_address)},
                        std::move(buffer),
                        receive_time,

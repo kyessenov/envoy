@@ -105,6 +105,16 @@ absl::Status TcpListenerImpl::onSocketEvent(short flags) {
         return address_or_error.status();
       }
       local_address = std::move(address_or_error.value());
+      // Preserve the listener socket's network namespace since getsockname() does not carry it.
+      const auto network_namespace =
+          socket_->connectionInfoProvider().localAddress()->networkNamespace();
+      if (network_namespace.has_value() && !network_namespace->empty() &&
+          !local_address->networkNamespace().has_value()) {
+        if (auto address_with_ns = local_address->withNetworkNamespace(*network_namespace);
+            address_with_ns != nullptr) {
+          local_address = std::move(address_with_ns);
+        }
+      }
     }
 
     // The accept() call that filled in remote_addr doesn't fill in more than the sa_family field
